@@ -34,6 +34,41 @@ class RouterAuthTests(unittest.TestCase):
         router.login(self.session)
         self.session.post.assert_not_called()
 
+    @patch.object(router.time, "sleep")
+    def test_initial_tls_timeout_is_retried_before_credentials(self, sleep):
+        self.session.get.side_effect = [requests.exceptions.ReadTimeout("TLS handshake"), response(200)]
+        router.login(self.session)
+        self.assertEqual(self.session.get.call_count, 2)
+        sleep.assert_called_once_with(router.AUTH_CONNECT_DELAY)
+        self.session.post.assert_not_called()
+
+    @patch.object(router.time, "sleep")
+    def test_connection_retries_are_bounded(self, sleep):
+        self.session.get.side_effect = requests.exceptions.ConnectionError("unreachable")
+        with self.assertRaises(requests.exceptions.ConnectionError):
+            router.login(self.session)
+        self.assertEqual(self.session.get.call_count, router.AUTH_CONNECT_ATTEMPTS)
+        self.assertEqual(sleep.call_count, router.AUTH_CONNECT_ATTEMPTS - 1)
+        self.session.post.assert_not_called()
+
+    @patch.object(router.time, "sleep")
+    def test_certificate_failure_is_not_retried(self, sleep):
+        self.session.get.side_effect = requests.exceptions.SSLError("certificate")
+        with self.assertRaises(requests.exceptions.SSLError):
+            router.login(self.session)
+        self.session.get.assert_called_once()
+        sleep.assert_not_called()
+
+    @patch.object(router.time, "sleep")
+    def test_auth_post_timeout_is_not_replayed(self, sleep):
+        self.session.get.return_value = response(401, {"X-NDM-Realm": "Router", "X-NDM-Challenge": "token"})
+        self.session.post.side_effect = requests.exceptions.ReadTimeout("reply lost")
+        with self.assertRaises(requests.exceptions.ReadTimeout):
+            router.login(self.session)
+        self.session.post.assert_called_once()
+        self.session.get.assert_called_once()
+        sleep.assert_not_called()
+
     def test_legacy_ndw2(self):
         self.session.get.return_value = response(401, {"X-NDM-Realm": "Router", "X-NDM-Challenge": "token"})
         self.session.post.return_value = response(200)

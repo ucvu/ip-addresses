@@ -111,8 +111,10 @@ PASSWORD = os.getenv("ROUTER_PASSWORD")
 COMPONENT = "wireguard"  # клиент; "wireguard-server" сюда специально не входит
 
 REBOOT_TIMEOUT = 180  # секунд ожидания возврата роутера в сеть после установки
-HTTP_TIMEOUT = (15, 60)  # (соединение, ответ) в секундах — чтобы запрос не висел вечно;
+HTTP_TIMEOUT = (30, 60)  # (соединение, ответ) в секундах — чтобы запрос не висел вечно;
                          # на соединение с запасом: TLS-хендшейк через прокси небыстрый
+AUTH_CONNECT_ATTEMPTS = 3  # повторяем только начальный GET, без отправки учётных данных
+AUTH_CONNECT_DELAY = 2
 VPN_DOWN_DELAY = 10  # секунд паузы после выключения VPN: роутер отвечает раньше,
                      # чем перестраивает маршрутизацию, и проверять сразу бесполезно
 VPN_DOWN_TIMEOUT = 300  # секунд на попытки достучаться до роутера после выключения VPN
@@ -138,7 +140,19 @@ def validate_credentials() -> None:
 
 
 def login(session: requests.Session) -> None:
-    resp = session.get(f"{ROUTER_URL}/auth", timeout=HTTP_TIMEOUT)
+    for attempt in range(1, AUTH_CONNECT_ATTEMPTS + 1):
+        try:
+            resp = session.get(f"{ROUTER_URL}/auth", timeout=HTTP_TIMEOUT)
+            break
+        except requests.exceptions.SSLError:
+            raise  # ошибки сертификата не исправляются повторным запросом
+        except (requests.exceptions.Timeout, requests.exceptions.ConnectionError):
+            if attempt == AUTH_CONNECT_ATTEMPTS:
+                raise
+            print(f"Не удалось установить связь с роутером; повторная попытка "
+                  f"{attempt + 1}/{AUTH_CONNECT_ATTEMPTS} через {AUTH_CONNECT_DELAY} с...",
+                  flush=True)
+            time.sleep(AUTH_CONNECT_DELAY)
     if resp.status_code == 200:
         return  # сессия уже авторизована
 
@@ -476,15 +490,24 @@ def build_interface_commands(description, ifname, interface_cfg, peers, use_for_
 
 
 def find_interface_by_description(session: requests.Session, description: str) -> str | None:
-    existing = get_existing_interfaces(session)
-    for ifname, desc in existing.items():
-        if ifname.startswith("Wireguard") and desc == description:
+    for ifname, info in get_client_wireguard_interfaces(session).items():
+        if info.get("description", "") == description:
             return ifname
     return None
 
 
+def get_client_wireguard_interfaces(session: requests.Session) -> dict:
+    data = rci(session, [{"show": {"interface": {}}}])[0]["show"]["interface"]
+    # Keenetic marks server-owned interfaces with an empty object, not True.
+    return {
+        ifname: info for ifname, info in data.items()
+        if ifname.startswith("Wireguard")
+        and "server-owned" not in info.get("wireguard", {})
+    }
+
+
 def get_wireguard_interfaces(session: requests.Session) -> list:
-    return [ifname for ifname in get_existing_interfaces(session) if ifname.startswith("Wireguard")]
+    return list(get_client_wireguard_interfaces(session))
 
 
 def find_wan_interface(session: requests.Session) -> str | None:
@@ -1049,4 +1072,11 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except requests.exceptions.Timeout:
+        print(f"Превышено время ожидания ответа от {ROUTER_URL}. "
+              "Проверьте доступ к домену из браузера и запустите --action check. "
+              "Если вы подключены к сети роутера, можно указать его локальный IP.",
+              file=sys.stderr)
+        sys.exit(1)

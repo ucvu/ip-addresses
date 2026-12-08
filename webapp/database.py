@@ -94,6 +94,16 @@ class Database:
                     PRAGMA user_version = 1;
                     """
                 )
+            if version < 2:
+                connection.executescript(
+                    """
+                    BEGIN;
+                    ALTER TABLE jobs ADD COLUMN external_id TEXT;
+                    CREATE UNIQUE INDEX idx_jobs_external_id ON jobs(external_id);
+                    PRAGMA user_version = 2;
+                    COMMIT;
+                    """
+                )
 
     def get_setting(self, key: str) -> str | None:
         with self.connect() as connection:
@@ -193,11 +203,24 @@ class Database:
         with self._write_lock, self.connect() as connection:
             connection.execute("DELETE FROM presets WHERE id = ?", (preset_id,))
 
-    def create_job(self, job_type: str, options: dict[str, Any], targets: list[sqlite3.Row | dict[str, Any]], manual: bool = False) -> int:
+    def create_job(
+        self, job_type: str, options: dict[str, Any], targets: list[sqlite3.Row | dict[str, Any]],
+        manual: bool = False, *, external_id: str | None = None,
+    ) -> int:
         with self._write_lock, self.connect() as connection:
+            if external_id is not None:
+                connection.execute("BEGIN IMMEDIATE")
+                active = connection.execute(
+                    "SELECT 1 FROM jobs j JOIN job_targets t ON t.job_id = j.id "
+                    "WHERE t.address = ? AND j.status IN ('queued', 'running', 'waiting')",
+                    (targets[0]["address"],),
+                ).fetchone()
+                if active:
+                    raise ValueError("Для роутера уже есть активная задача.")
             cursor = connection.execute(
-                "INSERT INTO jobs(type, status, options_json, created_at, manual) VALUES(?, 'queued', ?, ?, ?)",
-                (job_type, json.dumps(options, ensure_ascii=False), utc_now(), int(manual)),
+                "INSERT INTO jobs(type, status, options_json, created_at, manual, external_id) "
+                "VALUES(?, 'queued', ?, ?, ?, ?)",
+                (job_type, json.dumps(options, ensure_ascii=False), utc_now(), int(manual), external_id),
             )
             job_id = int(cursor.lastrowid)
             for position, target in enumerate(targets, start=1):
@@ -222,6 +245,10 @@ class Database:
     def get_job(self, job_id: int) -> sqlite3.Row | None:
         with self.connect() as connection:
             return connection.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
+
+    def get_external_job(self, external_id: str) -> sqlite3.Row | None:
+        with self.connect() as connection:
+            return connection.execute("SELECT * FROM jobs WHERE external_id = ?", (external_id,)).fetchone()
 
     def get_job_targets(self, job_id: int, status: str | None = None) -> list[sqlite3.Row]:
         with self.connect() as connection:

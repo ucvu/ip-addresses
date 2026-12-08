@@ -17,6 +17,7 @@ from .routes_auth import router as auth_router
 from .routes_datasets import router as datasets_router
 from .routes_inventory import router as inventory_router
 from .routes_operations import router as operations_router
+from .routing_api import router as routing_api_router
 from .security import SecretBox, ensure_secret
 
 
@@ -58,6 +59,8 @@ def create_app(config: AppConfig | None = None, start_worker: bool = True) -> Fa
     app.include_router(inventory_router)
     app.include_router(operations_router)
     app.include_router(datasets_router)
+    if config.routing_api_key:
+        app.include_router(routing_api_router)
     return app
 
 

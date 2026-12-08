@@ -11,6 +11,7 @@ from pathlib import Path
 from core.executor import IsolatedCliExecutor
 from core.models import OperationEvent, OperationOptions, RouterCredentials, RouterTarget
 from generate_geo_domains import GEOIP_URL, GEOSITE_URL
+from core.routing_groups import compile_preset
 
 from .database import Database, utc_now
 from .security import SecretBox
@@ -152,6 +153,8 @@ class JobManager:
             if not preset:
                 raise RuntimeError("Выбранный пресет больше не существует.")
             preset_content = preset["content"]
+        if "routing_groups" in options_data:
+            preset_content = compile_preset(self.project_dir, options_data["routing_groups"])
         conf_source = Path(options_data["conf_path"]) if options_data.get("conf_path") else None
         if options.action == "install" and (not conf_source or not conf_source.exists()):
             raise RuntimeError("Загруженный WireGuard-конфиг не найден.")
